@@ -19,10 +19,14 @@ internal static class Program
         var settings = AppSettings.Load();
         AppLog.Write("=== Automatikus tisztítás indul ===");
         long freed = 0;
+        bool isAdmin;
+        using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+            isAdmin = new System.Security.Principal.WindowsPrincipal(id).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
         foreach (var t in TaskCatalog.Build())
         {
             bool enabled = settings.Checked.TryGetValue(t.Name, out var c) ? c : t.DefaultChecked;
             if (!enabled) continue;
+            if (t.RequiresAdmin && !isAdmin) { AppLog.Write($"– {t.Name}: kihagyva (rendszergazdai jog kell)"); continue; }
             try
             {
                 AppLog.Write($"▶ {t.Name}");

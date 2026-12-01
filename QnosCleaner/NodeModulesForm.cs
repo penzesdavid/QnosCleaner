@@ -102,6 +102,13 @@ public sealed class NodeModulesForm : Form
             MessageBox.Show(this, "Érvényes mappát adj meg.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
+        if (IsBlockedRoot(root))
+        {
+            MessageBox.Show(this,
+                "Ez a mappa rendszer- vagy programmappa (vagy a rendszermeghajtó gyökere), itt nem keresek, mert a Windows és a telepített programok saját node_modules mappái is itt vannak.\n\nVálassz egy projektmappát, például D:\\Projects.",
+                Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         _list.Items.Clear();
         _cts = new CancellationTokenSource();
         var ct = _cts.Token;
@@ -113,11 +120,12 @@ public sealed class NodeModulesForm : Form
             await Task.Run(() => Find(root, found, ct), ct);
         }
         catch (OperationCanceledException) { }
+        if (IsDisposed) return;
 
         foreach (var path in found)
         {
             var parent = Directory.GetParent(path)!;
-            var item = new ListViewItem(path) { Checked = true, Tag = path };
+            var item = new ListViewItem(path) { Checked = false, Tag = path };
             item.SubItems.Add("...");
             item.SubItems.Add(parent.LastWriteTime.ToString("yyyy-MM-dd"));
             _list.Items.Add(item);
@@ -131,13 +139,42 @@ public sealed class NodeModulesForm : Form
             {
                 ct.ThrowIfCancellationRequested();
                 long size = await Task.Run(() => DirSize((string)item.Tag!, ct), ct);
+                if (IsDisposed) return;
                 item.SubItems[1].Text = MainForm.FormatSize(size);
                 total += size;
             }
-            _info.Text = $"{found.Count} node_modules mappa, összesen {MainForm.FormatSize(total)}.";
+            _info.Text = $"{found.Count} node_modules mappa, összesen {MainForm.FormatSize(total)}. Jelöld ki a törölni kívántakat.";
         }
-        catch (OperationCanceledException) { _info.Text = "Megállítva."; }
+        catch (OperationCanceledException) { if (IsDisposed) return; _info.Text = "Megállítva."; }
+        if (IsDisposed) return;
         SetBusy(false);
+    }
+
+    private static readonly string[] SkipPaths = new[]
+    {
+        Environment.SpecialFolder.Windows, Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86,
+        Environment.SpecialFolder.CommonApplicationData, Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ApplicationData,
+    }.Select(f => Environment.GetFolderPath(f).TrimEnd('\\')).Where(p => p.Length > 0).ToArray();
+
+    private static bool IsSkippedDir(string full, string name)
+    {
+        if (name.Equals("AppData", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase)
+            || name.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase)) return true;
+        full = full.TrimEnd('\\');
+        return SkipPaths.Any(p => string.Equals(p, full, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>Tiltott keresési gyökér: a rendszermeghajtó gyökere, vagy a Windows / Program Files / ProgramData / AppData (és alattuk).</summary>
+    private static bool IsBlockedRoot(string root)
+    {
+        string full;
+        try { full = Path.GetFullPath(root).TrimEnd('\\'); }
+        catch { return true; }
+        var sysDrive = (Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ?? "").TrimEnd('\\');
+        if (string.Equals(full, sysDrive, StringComparison.OrdinalIgnoreCase)) return true;
+        return SkipPaths.Any(p => full.Equals(p, StringComparison.OrdinalIgnoreCase)
+                                  || full.StartsWith(p + "\\", StringComparison.OrdinalIgnoreCase));
     }
 
     private static void Find(string root, List<string> found, CancellationToken ct)
@@ -155,7 +192,7 @@ public sealed class NodeModulesForm : Form
             {
                 var name = Path.GetFileName(s);
                 if (name.Equals("node_modules", StringComparison.OrdinalIgnoreCase)) found.Add(s); // belsejébe nem megyünk
-                else if (!name.StartsWith('.')) stack.Push(s);
+                else if (!name.StartsWith('.') && !IsSkippedDir(s, name)) stack.Push(s);
             }
         }
     }
@@ -193,6 +230,7 @@ public sealed class NodeModulesForm : Form
             // Biztonsági ellenőrzés: kizárólag "node_modules" nevű mappát törlünk.
             if (!Path.GetFileName(path).Equals("node_modules", StringComparison.OrdinalIgnoreCase)) { fail++; continue; }
             bool deleted = await Task.Run(() => TryDelete(path));
+            if (IsDisposed) return;
             if (deleted) { ok++; _list.Items.Remove(item); AppLog.Write($"node_modules törölve: {path}"); }
             else { fail++; item.SubItems[1].Text = "hiba"; AppLog.Write($"node_modules törlés sikertelen: {path}"); }
         }

@@ -317,9 +317,34 @@ internal sealed class TaskRow : DoubleBufferedControl
 
     protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
     protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
-    protected override void OnClick(EventArgs e)
+    public event EventHandler? HelpClicked;
+    private bool _helpHover;
+
+    /// <summary>A „?” súgó gomb helye a soron belül.</summary>
+    public Rectangle HelpRect
     {
-        base.OnClick(e);
+        get
+        {
+            float k = Gfx.Sf(this, 1);
+            int cy = (int)(4 * k + (Height - 8 * k) / 2);
+            int swX = Width - (int)(18 * k) - (int)(42 * k);
+            int sizeX = swX - (int)(20 * k) - (int)(120 * k);
+            return new Rectangle(sizeX - (int)(40 * k), cy - (int)(13 * k), (int)(26 * k), (int)(26 * k));
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        bool h = HelpRect.Contains(e.Location);
+        if (h != _helpHover) { _helpHover = h; Invalidate(); }
+        Cursor = h || !_unavailable ? Cursors.Hand : Cursors.Default;
+        base.OnMouseMove(e);
+    }
+
+    protected override void OnMouseClick(MouseEventArgs e)
+    {
+        base.OnMouseClick(e);
+        if (HelpRect.Contains(e.Location)) { HelpClicked?.Invoke(this, EventArgs.Empty); return; }
         if (!Locked && !_unavailable) Checked = !Checked;
     }
 
@@ -361,7 +386,15 @@ internal sealed class TaskRow : DoubleBufferedControl
 
         // név + ADMIN jelvény + leírás
         int tx = badge.Right + (int)(14 * k);
-        int tw = sizeX - (int)(16 * k) - tx;
+        // súgó gomb: kis kör kérdőjellel
+        var hr = HelpRect;
+        var hc = _helpHover ? Theme.Accent : Theme.Muted;
+        if (_helpHover) Gfx.Fill(g, Theme.AccentSoft, new RectangleF(hr.X, hr.Y, hr.Width, hr.Height), hr.Width / 2f);
+        using (var pen = new Pen(hc, 1.4f * k))
+            g.DrawEllipse(pen, hr.X + 2 * k, hr.Y + 2 * k, hr.Width - 4 * k, hr.Height - 4 * k);
+        Gfx.Text(g, "?", Theme.FBodyBold, hr, hc, TextFormatFlags.HorizontalCenter);
+
+        int tw = hr.X - (int)(14 * k) - tx;
         int pillW = 0;
         if (Task.RequiresAdmin) pillW = Gfx.TextWidth(g, "ADMIN", Theme.FTiny) + (int)(14 * k);
         int nameW = Math.Min(Gfx.TextWidth(g, Task.Name, Theme.FHead) + 2, tw - (pillW > 0 ? pillW + (int)(8 * k) : 0));

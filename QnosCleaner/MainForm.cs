@@ -84,6 +84,7 @@ public sealed class MainForm : Form
             var row = new TaskRow(t, GlyphFor(t.Name)) { Checked = chk };
             row.CheckedChanged += (_, _) => { _afterClean = false; UpdateSelection(); };
             _tip.SetToolTip(row, t.Description);
+            row.HelpClicked += (_, _) => ShowHelp(row);
             _rows.Add(row);
             _host.Controls.Add(row);
         }
@@ -132,7 +133,16 @@ public sealed class MainForm : Form
             _settings.Save();
         };
 
-        FormClosing += (_, _) => SaveChecked();
+        FormClosing += (_, e) =>
+        {
+            if (_busy && MessageBox.Show(this, "Épp folyamatban van egy művelet. Biztosan kilépsz?", Text,
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+            SaveChecked();
+        };
         Shown += async (_, _) =>
         {
             UpdateDisk();
@@ -163,6 +173,17 @@ public sealed class MainForm : Form
         Gfx.Text(g, IsAdmin() ? "Rendszergazda mód" : "Lemeztisztító", Theme.FSmall,
             new Rectangle(badge.Right + (int)(12 * k), badge.Y + (int)(22 * k), (int)(160 * k), (int)(20 * k)),
             IsAdmin() ? Theme.Warn : Theme.Muted);
+    }
+
+    private HelpPopup? _help;
+
+    private void ShowHelp(TaskRow row)
+    {
+        _help?.Close();
+        var rect = row.RectangleToScreen(row.HelpRect);
+        _help = new HelpPopup(row.Task.Name, HelpTexts.Get(row.Task.Name), row, rect);
+        _help.FormClosed += (_, _) => _help = null;
+        _help.Show(this);
     }
 
     private void SetLogOpen(bool open)
@@ -238,6 +259,13 @@ public sealed class MainForm : Form
         _host.Height = _rows.Count * rh;
     }
 
+    private void RecomputeFractions()
+    {
+        long max = _rows.Where(r => r.SizeBytes > 0).Select(r => r.SizeBytes!.Value).DefaultIfEmpty(0).Max();
+        foreach (var row in _rows)
+            row.Fraction = row.SizeBytes > 0 && max > 0 ? (float)row.SizeBytes.Value / max : 0f;
+    }
+
     private void UpdateSelection()
     {
         long total = _rows.Where(r => r.Checked && r.SizeBytes > 0).Sum(r => r.SizeBytes!.Value);
@@ -303,6 +331,16 @@ public sealed class MainForm : Form
         catch { }
     }
 
+    private static long? SystemDriveFree()
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows))!;
+            return new DriveInfo(root).AvailableFreeSpace;
+        }
+        catch { return null; }
+    }
+
     private void OpenLog()
     {
         try
@@ -334,9 +372,7 @@ public sealed class MainForm : Form
             if (size == -1) row.Checked = false;
             _progress.Value++;
         }
-        long max = _rows.Where(r => r.SizeBytes > 0).Select(r => r.SizeBytes!.Value).DefaultIfEmpty(0).Max();
-        foreach (var row in _rows)
-            row.Fraction = row.SizeBytes > 0 && max > 0 ? (float)row.SizeBytes.Value / max : 0f;
+        RecomputeFractions();
         _status.Text = "Elemzés kész.";
         UpdateDisk();
         UpdateSelection();
@@ -362,6 +398,7 @@ public sealed class MainForm : Form
         _progress.Maximum = selected.Count;
         _progress.Value = 0;
         long freed = 0;
+        long? freeBefore = SystemDriveFree();
         foreach (var row in selected)
         {
             var t = row.Task;
@@ -374,19 +411,32 @@ public sealed class MainForm : Form
                 long f = await t.CleanAsync(Log);
                 freed += f;
                 Log($"  Felszabadítva: {FormatSize(f)}");
-                row.SizeBytes = 0;
-                row.SizeText = "0 B";
-                row.Fraction = 0;
+                // A valós maradék méretet mérjük újra (használatban lévő fájlok ott maradhatnak)
+                long? left = null;
+                try { left = await t.ScanAsync(); } catch { }
+                row.SizeBytes = left;
+                row.Unavailable = left == -1;
+                row.SizeText = SizeText(left);
+                if (left > 0) Log($"  Maradt: {FormatSize(left.Value)} (használatban lévő vagy védett fájlok)");
             }
             catch (Exception ex) { Log($"  Hiba: {ex.Message}"); row.SizeText = "hiba"; }
             row.Working = false;
             _progress.Value++;
         }
+        RecomputeFractions();
         _status.Text = "Tisztítás kész.";
-        Log($"✔ Összesen felszabadítva: {FormatSize(freed)}");
+        // A feladatok a fájlok logikai méretét összegzik; a lemezen ténylegesen felszabaduló hely
+        // ennél több (fürtméretre kerekítés, MFT-bejegyzések, mérés nélküli feladatok pl. pnpm).
+        // Ezért a rendszermeghajtó szabad helyének tényleges változását is mérjük és ezt mutatjuk.
+        long? freeAfter = SystemDriveFree();
+        long? driveDelta = freeBefore is long b && freeAfter is long a ? a - b : null;
+        Log($"✔ Összesen felszabadítva (fájlméretek alapján): {FormatSize(freed)}");
+        if (driveDelta is long dd)
+            Log($"✔ A {_disk.Drive} meghajtón ténylegesen felszabadult: {FormatSize(Math.Max(0, dd))}");
         _afterClean = true;
         UpdateDisk();
-        _disk.Set(_disk.Free, _disk.Total, freed, "FELSZABADÍTVA", true);
+        long shown = driveDelta is long d2 && d2 > 0 ? d2 : freed;
+        _disk.Set(_disk.Free, _disk.Total, shown, "FELSZABADÍTVA", true);
         _cleanBtn.Text = "Tisztítás indítása";
         SetBusy(false);
     }
