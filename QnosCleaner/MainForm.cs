@@ -9,22 +9,42 @@ public sealed class MainForm : Form
 
     private readonly List<CleanTask> _tasks = TaskCatalog.Build();
     private readonly AppSettings _settings = AppSettings.Load();
-    private readonly ListView _list = new();
-    private readonly Button _scanBtn = new() { Text = "Elemzés" };
-    private readonly Button _cleanBtn = new() { Text = "Tisztítás" };
-    private readonly Button _nodeBtn = new() { Text = "node_modules kereső" };
-    private readonly Button _cleanmgrBtn = new() { Text = "Lemezkarbantartó (cleanmgr)" };
-    private readonly Button _scheduleBtn = new() { Text = "Heti ütemezés: ..." };
-    private readonly Button _logBtn = new() { Text = "Napló megnyitása" };
-    private readonly Button _adminBtn = new() { Text = "Újraindítás rendszergazdaként" };
-    private readonly CheckBox _darkChk = new() { Text = "Sötét téma", AutoSize = true, Margin = new Padding(12, 7, 0, 0) };
-    private readonly ProgressBar _progress = new() { Style = ProgressBarStyle.Continuous };
-    private readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical };
-    private readonly Label _status = new() { AutoSize = true, Text = "Kész." };
-    private readonly Label _total = new() { AutoSize = true, Font = new Font("Segoe UI", 10f, FontStyle.Bold) };
-    private readonly Label _disk = new() { AutoSize = true };
+    private readonly List<TaskRow> _rows = new();
+    private readonly ToolTip _tip = new() { InitialDelay = 400, ReshowDelay = 200 };
+
+    // oldalsáv
+    private readonly SurfacePanel _sidebar = new() { Kind = SurfacePanel.Kinds.Sidebar };
+    private readonly ModernButton _scanBtn = new() { Text = "Újraelemzés", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
+    private readonly ModernButton _nodeBtn = new() { Text = "node_modules kereső", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
+    private readonly ModernButton _cleanmgrBtn = new() { Text = "Lemezkarbantartó", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
+    private readonly ModernButton _logBtn = new() { Text = "Napló megnyitása", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
+    private readonly SwitchRow _scheduleRow = new() { Text = "Heti ütemezés", Glyph = "" };
+    private readonly SwitchRow _themeRow = new() { Text = "Sötét téma", Glyph = "" };
+    private readonly ModernButton _adminBtn = new() { Text = "Futtatás adminként", Glyph = "", Style = BtnStyle.Secondary };
+
+    // tartalom
+    private readonly Label _title = new() { Text = "Lemeztisztítás", AutoSize = true, Font = Theme.FTitle };
+    private readonly Label _subtitle = new() { Text = "Válaszd ki, mit szeretnél törölni. A méretek az elemzés után jelennek meg.", AutoSize = true, Font = Theme.FBody, Tag = "muted" };
+    private readonly DiskCard _disk = new();
+    private readonly Label _listTitle = new() { Text = "Takarítási elemek", AutoSize = true, Font = Theme.FHead };
+    private readonly Label _countLabel = new() { AutoSize = false, TextAlign = ContentAlignment.MiddleRight, Font = Theme.FSmall, Tag = "muted" };
+    private readonly ModernButton _allBtn = new() { Text = "Mind", Style = BtnStyle.Secondary, Font = Theme.FSmall };
+    private readonly ModernButton _noneBtn = new() { Text = "Egyik sem", Style = BtnStyle.Secondary, Font = Theme.FSmall };
+    private readonly Panel _list = new() { AutoScroll = true };
+    private readonly Panel _host = new();
+
+    // alsó sáv
+    private readonly Label _status = new() { Text = "Kész.", AutoSize = false, Font = Theme.FBody, Tag = "muted" };
+    private readonly ThinProgress _progress = new() { Visible = false };
+    private readonly ModernButton _logToggle = new() { Text = "Napló", Glyph = "", Style = BtnStyle.Secondary };
+    private readonly ModernButton _cleanBtn = new() { Text = "Tisztítás indítása", Glyph = "", Style = BtnStyle.Primary };
+    private readonly SurfacePanel _logCard = new() { Visible = false, Padding = new Padding(12, 10, 8, 10) };
+    private readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, Tag = "flat", Dock = DockStyle.Fill, Font = Theme.FMono };
+
     private bool _busy;
     private bool _scheduled;
+    private bool _logOpen;
+    private bool _afterClean;
 
     private static bool IsAdmin()
     {
@@ -32,82 +52,83 @@ public sealed class MainForm : Form
         return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
+    private int S(float v) => Gfx.S(this, v);
+
+    private static string GlyphFor(string name)
+    {
+        if (name.StartsWith("Lomtár")) return "";
+        if (name.Contains("Temp")) return "";
+        if (name.Contains("Összeomlás")) return "";
+        if (name.Contains("Shader")) return "";
+        if (name.Contains("Code") || name.Contains("Cursor")) return "";
+        if (name.Contains("Böngésző")) return "";
+        if (name.Contains("CapCut")) return "";
+        if (name.Contains("NVIDIA")) return "";
+        return ""; // csomag / cache
+    }
+
     public MainForm()
     {
         Text = "QnosCleaner – Lemeztisztító" + (IsAdmin() ? " (rendszergazda)" : "");
-        Font = new Font("Segoe UI", 9f);
-        MinimumSize = new Size(820, 540);
-        Size = new Size(980, 680);
+        Font = Theme.FBody;
+        AutoScaleMode = AutoScaleMode.None;
+        DoubleBuffered = true;
+        MinimumSize = new Size(940, 640);
+        Size = new Size(1120, 780);
         StartPosition = FormStartPosition.CenterScreen;
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) };
-        foreach (var b in new[] { _scanBtn, _cleanBtn, _nodeBtn, _cleanmgrBtn, _scheduleBtn, _logBtn, _adminBtn })
-        {
-            b.AutoSize = true;
-            b.Padding = new Padding(8, 3, 8, 3);
-            top.Controls.Add(b);
-        }
-        top.Controls.Add(_darkChk);
-        _adminBtn.Visible = !IsAdmin();
-
-        _list.Dock = DockStyle.Fill;
-        _list.View = View.Details;
-        _list.CheckBoxes = true;
-        _list.FullRowSelect = true;
-        _list.HideSelection = false;
-        _list.Columns.Add("Elem", 280);
-        _list.Columns.Add("Méret", 100, HorizontalAlignment.Right);
-        _list.Columns.Add("Megjegyzés", 540);
+        // sorok
         foreach (var t in _tasks)
         {
             bool chk = _settings.Checked.TryGetValue(t.Name, out var saved) ? saved : t.DefaultChecked;
-            var item = new ListViewItem(t.Name + (t.RequiresAdmin ? "  (admin)" : "")) { Checked = chk, Tag = t };
-            item.SubItems.Add("—");
-            item.SubItems.Add(t.Description);
-            _list.Items.Add(item);
+            var row = new TaskRow(t, GlyphFor(t.Name)) { Checked = chk };
+            row.CheckedChanged += (_, _) => { _afterClean = false; UpdateSelection(); };
+            _tip.SetToolTip(row, t.Description);
+            _rows.Add(row);
+            _host.Controls.Add(row);
         }
+        _list.Controls.Add(_host);
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 240, Padding = new Padding(8) };
-        _log.Dock = DockStyle.Fill;
-        var barPanel = new Panel { Dock = DockStyle.Top, Height = 72 };
-        _progress.SetBounds(0, 0, 100, 18);
-        _status.Location = new Point(0, 24);
-        _disk.Location = new Point(0, 46);
-        barPanel.Controls.AddRange(new Control[] { _progress, _status, _total, _disk });
-        void Relayout()
+        _sidebar.Controls.AddRange(new Control[] { _scanBtn, _nodeBtn, _cleanmgrBtn, _logBtn, _scheduleRow, _themeRow, _adminBtn });
+        _adminBtn.Visible = !IsAdmin();
+        _sidebar.Paint += (_, e) => PaintBrand(e.Graphics);
+
+        _logCard.Controls.Add(_log);
+
+        Controls.AddRange(new Control[]
         {
-            _progress.Width = barPanel.Width;
-            _total.Location = new Point(barPanel.Width - _total.Width, 24);
-        }
-        barPanel.Resize += (_, _) => Relayout();
-        _total.SizeChanged += (_, _) => Relayout();
-        bottom.Controls.Add(_log);
-        bottom.Controls.Add(barPanel);
+            _title, _subtitle, _disk, _listTitle, _countLabel, _allBtn, _noneBtn, _list,
+            _status, _progress, _logToggle, _cleanBtn, _logCard, _sidebar,
+        });
 
-        Controls.Add(_list);
-        Controls.Add(bottom);
-        Controls.Add(top);
-
+        // események
         _scanBtn.Click += async (_, _) => await ScanAsync();
         _cleanBtn.Click += async (_, _) => await CleanAsync();
         _adminBtn.Click += (_, _) => RestartAsAdmin();
         _nodeBtn.Click += (_, _) => { using var f = new NodeModulesForm(); f.ShowDialog(this); };
         _logBtn.Click += (_, _) => OpenLog();
-        _scheduleBtn.Click += async (_, _) => await ToggleScheduleAsync();
+        _scheduleRow.Toggled += async (_, _) => await ToggleScheduleAsync();
         _cleanmgrBtn.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo("cleanmgr.exe", "/d C") { UseShellExecute = true }); }
             catch (Exception ex) { Log("cleanmgr hiba: " + ex.Message); }
         };
+        _allBtn.Click += (_, _) => { foreach (var r in _rows.Where(r => !r.Unavailable)) r.Checked = true; };
+        _noneBtn.Click += (_, _) => { foreach (var r in _rows) r.Checked = false; };
+        _logToggle.Click += (_, _) => SetLogOpen(!_logOpen);
+        _list.ClientSizeChanged += (_, _) => LayoutRows();
+        ClientSizeChanged += (_, _) => DoLayout();
+        Load += (_, _) => DoLayout();
 
+        // téma
         bool dark = _settings.Dark ?? Theme.SystemPrefersDark();
-        _darkChk.Checked = dark;
+        _themeRow.Checked = dark;
         Theme.Apply(this, dark);
-        _darkChk.CheckedChanged += (_, _) =>
+        _themeRow.Toggled += (_, _) =>
         {
-            Theme.Apply(this, _darkChk.Checked);
-            RefreshDimmedItems();
-            _settings.Dark = _darkChk.Checked;
+            _themeRow.Checked = !_themeRow.Checked;
+            Theme.Apply(this, _themeRow.Checked);
+            _settings.Dark = _themeRow.Checked;
             _settings.Save();
         };
 
@@ -118,13 +139,122 @@ public sealed class MainForm : Form
             _ = RefreshScheduleStateAsync();
             await ScanAsync();
         };
+
+        DoLayout();
+        UpdateSelection();
     }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        DoLayout();
+    }
+
+    // ---- Megjelenés ----
+
+    private void PaintBrand(Graphics g)
+    {
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        float k = Gfx.Sf(this, 1);
+        var badge = new Rectangle((int)(20 * k), (int)(26 * k), (int)(44 * k), (int)(44 * k));
+        Gfx.Fill(g, Theme.Accent, badge, 12 * k);
+        Gfx.Glyph(g, "", 16f, badge, Theme.AccentFg);
+        Gfx.Text(g, "QnosCleaner", Theme.FHead, new Rectangle(badge.Right + (int)(12 * k), badge.Y, (int)(160 * k), (int)(24 * k)), Theme.Fg);
+        Gfx.Text(g, IsAdmin() ? "Rendszergazda mód" : "Lemeztisztító", Theme.FSmall,
+            new Rectangle(badge.Right + (int)(12 * k), badge.Y + (int)(22 * k), (int)(160 * k), (int)(20 * k)),
+            IsAdmin() ? Theme.Warn : Theme.Muted);
+    }
+
+    private void SetLogOpen(bool open)
+    {
+        _logOpen = open;
+        _logToggle.Glyph = open ? "" : "";
+        _logCard.Visible = open;
+        _logToggle.Invalidate();
+        DoLayout();
+    }
+
+    private void DoLayout()
+    {
+        int W = ClientSize.Width, H = ClientSize.Height;
+        if (W <= 0 || H <= 0 || _sidebar == null) return;
+        SuspendLayout();
+
+        // oldalsáv
+        int sbw = S(250);
+        _sidebar.SetBounds(0, 0, sbw, H);
+        int pad = S(16), bw = sbw - 2 * pad, bh = S(42), gap = S(4);
+        int y = S(100);
+        foreach (var b in new[] { _scanBtn, _nodeBtn, _cleanmgrBtn, _logBtn })
+        {
+            b.SetBounds(pad, y, bw, bh);
+            y += bh + gap;
+        }
+        y += S(12);
+        _scheduleRow.SetBounds(pad, y, bw, bh);
+        int by = H - pad - bh;
+        _themeRow.SetBounds(pad, by, bw, bh);
+        _adminBtn.SetBounds(pad, by - S(12) - bh, bw, bh);
+
+        // tartalom
+        int x0 = sbw + S(32), cw = W - x0 - S(32);
+        if (cw < S(300)) { ResumeLayout(); return; }
+        _title.Location = new Point(x0, S(22));
+        _subtitle.Location = new Point(x0, _title.Bottom + S(2));
+        _disk.SetBounds(x0, S(98), cw, S(144));
+
+        int ly = _disk.Bottom + S(22), hb = S(30);
+        _listTitle.Location = new Point(x0, ly + (hb - _listTitle.Height) / 2);
+        _noneBtn.SetBounds(x0 + cw - S(92), ly, S(92), hb);
+        _allBtn.SetBounds(_noneBtn.Left - S(6) - S(62), ly, S(62), hb);
+        _countLabel.SetBounds(_allBtn.Left - S(10) - S(170), ly, S(170), hb);
+
+        int actionH = S(84), actionTop = H - actionH;
+        int logH = _logOpen ? S(180) : 0;
+        int listTop = ly + hb + S(8);
+        int listBottom = actionTop - logH - S(4);
+        _list.SetBounds(x0, listTop, cw, Math.Max(S(80), listBottom - listTop));
+
+        if (_logOpen) _logCard.SetBounds(x0, actionTop - logH + S(6), cw, logH - S(14));
+
+        int btnH = S(46), aby = actionTop + (actionH - btnH) / 2;
+        _cleanBtn.SetBounds(x0 + cw - S(270), aby, S(270), btnH);
+        _logToggle.SetBounds(_cleanBtn.Left - S(10) - S(112), aby, S(112), btnH);
+        int sw = Math.Max(S(100), _logToggle.Left - S(18) - x0);
+        _status.SetBounds(x0, aby + S(2), sw, S(22));
+        _progress.SetBounds(x0, aby + S(30), sw, S(6));
+
+        ResumeLayout(true);
+        LayoutRows();
+    }
+
+    private void LayoutRows()
+    {
+        int w = _list.ClientSize.Width;
+        if (w <= 0) return;
+        int rh = S(72);
+        for (int i = 0; i < _rows.Count; i++) _rows[i].SetBounds(0, i * rh, w, rh);
+        _host.Width = w;
+        _host.Height = _rows.Count * rh;
+    }
+
+    private void UpdateSelection()
+    {
+        long total = _rows.Where(r => r.Checked && r.SizeBytes > 0).Sum(r => r.SizeBytes!.Value);
+        int n = _rows.Count(r => r.Checked);
+        _countLabel.Text = $"{n} / {_rows.Count} kijelölve";
+        if (!_afterClean) _disk.Set(_disk.Free, _disk.Total, total, "KIJELÖLT, FELSZABADÍTHATÓ", false);
+        _cleanBtn.Text = total > 0 ? $"Tisztítás indítása  ·  {FormatSize(total)}" : "Tisztítás indítása";
+        _cleanBtn.Invalidate();
+    }
+
+    // ---- Logika (változatlan működés) ----
 
     private void SaveChecked()
     {
-        foreach (ListViewItem item in _list.Items)
-            _settings.Checked[((CleanTask)item.Tag!).Name] = item.Checked;
-        _settings.Dark = _darkChk.Checked;
+        foreach (var row in _rows)
+            _settings.Checked[row.Task.Name] = row.Checked;
+        _settings.Dark = _themeRow.Checked;
         _settings.Save();
     }
 
@@ -138,8 +268,10 @@ public sealed class MainForm : Form
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        _scanBtn.Enabled = _cleanBtn.Enabled = _nodeBtn.Enabled = _scheduleBtn.Enabled = !busy;
-        _list.Enabled = !busy;
+        _scanBtn.Enabled = _cleanBtn.Enabled = _nodeBtn.Enabled = _scheduleRow.Enabled = _allBtn.Enabled = _noneBtn.Enabled = !busy;
+        foreach (var r in _rows) r.Locked = busy;
+        _progress.Visible = busy;
+        foreach (var r in _rows) r.Invalidate();
         UseWaitCursor = busy;
     }
 
@@ -159,21 +291,16 @@ public sealed class MainForm : Form
         _ => FormatSize(s.Value),
     };
 
-    private void RefreshDimmedItems()
-    {
-        foreach (ListViewItem item in _list.Items)
-            item.ForeColor = item.SubItems[1].Text == "nincs" ? Theme.Muted : Theme.Fg;
-    }
-
     private void UpdateDisk()
     {
         try
         {
             var root = Path.GetPathRoot(Environment.GetFolderPath(Environment.SpecialFolder.Windows))!;
             var d = new DriveInfo(root);
-            _disk.Text = $"{root.TrimEnd('\\')} szabad hely: {FormatSize(d.AvailableFreeSpace)} / {FormatSize(d.TotalSize)}";
+            _disk.Drive = root.TrimEnd('\\');
+            _disk.Set(d.AvailableFreeSpace, d.TotalSize, _disk.Reclaim, _disk.ReclaimCaption, _disk.ReclaimDone);
         }
-        catch { _disk.Text = ""; }
+        catch { }
     }
 
     private void OpenLog()
@@ -190,65 +317,77 @@ public sealed class MainForm : Form
     {
         if (_busy) return;
         SetBusy(true);
+        _afterClean = false;
         _status.Text = "Elemzés...";
-        _progress.Maximum = _list.Items.Count;
+        _progress.Maximum = _rows.Count;
         _progress.Value = 0;
-        long total = 0;
-        foreach (ListViewItem item in _list.Items)
+        foreach (var row in _rows)
         {
-            var t = (CleanTask)item.Tag!;
-            item.SubItems[1].Text = "...";
+            var t = row.Task;
+            row.SizeText = "...";
+            row.Invalidate();
             long? size = null;
             try { size = await t.ScanAsync(); } catch (Exception ex) { Log($"{t.Name}: {ex.Message}"); }
-            item.SubItems[1].Text = SizeText(size);
-            if (size == -1) item.Checked = false;
-            else if (size > 0 && item.Checked) total += size.Value;
+            row.SizeBytes = size;
+            row.SizeText = SizeText(size);
+            row.Unavailable = size == -1;
+            if (size == -1) row.Checked = false;
             _progress.Value++;
         }
-        RefreshDimmedItems();
-        _total.Text = $"Kijelölve: ~{FormatSize(total)}";
+        long max = _rows.Where(r => r.SizeBytes > 0).Select(r => r.SizeBytes!.Value).DefaultIfEmpty(0).Max();
+        foreach (var row in _rows)
+            row.Fraction = row.SizeBytes > 0 && max > 0 ? (float)row.SizeBytes.Value / max : 0f;
         _status.Text = "Elemzés kész.";
         UpdateDisk();
+        UpdateSelection();
         SetBusy(false);
     }
 
     private async Task CleanAsync()
     {
         if (_busy) return;
-        var selected = _list.CheckedItems.Cast<ListViewItem>().ToList();
+        var selected = _rows.Where(r => r.Checked).ToList();
         if (selected.Count == 0)
         {
             MessageBox.Show(this, "Nincs kijelölt elem.", Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
-        var names = string.Join("\n", selected.Select(i => "• " + ((CleanTask)i.Tag!).Name));
+        var names = string.Join("\n", selected.Select(r => "• " + r.Task.Name));
         if (MessageBox.Show(this, $"A következő elemek törlődnek:\n\n{names}\n\nA törlés nem vonható vissza. Folytatod?",
                 Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
 
         SaveChecked();
         SetBusy(true);
+        SetLogOpen(true);
         _progress.Maximum = selected.Count;
         _progress.Value = 0;
         long freed = 0;
-        foreach (var item in selected)
+        foreach (var row in selected)
         {
-            var t = (CleanTask)item.Tag!;
+            var t = row.Task;
             _status.Text = $"Tisztítás: {t.Name}";
+            row.Working = true;
+            row.SizeText = "törlés...";
             Log($"▶ {t.Name}");
             try
             {
                 long f = await t.CleanAsync(Log);
                 freed += f;
                 Log($"  Felszabadítva: {FormatSize(f)}");
-                item.SubItems[1].Text = "0 B";
+                row.SizeBytes = 0;
+                row.SizeText = "0 B";
+                row.Fraction = 0;
             }
-            catch (Exception ex) { Log($"  Hiba: {ex.Message}"); }
+            catch (Exception ex) { Log($"  Hiba: {ex.Message}"); row.SizeText = "hiba"; }
+            row.Working = false;
             _progress.Value++;
         }
         _status.Text = "Tisztítás kész.";
-        _total.Text = $"Felszabadítva: {FormatSize(freed)}";
         Log($"✔ Összesen felszabadítva: {FormatSize(freed)}");
+        _afterClean = true;
         UpdateDisk();
+        _disk.Set(_disk.Free, _disk.Total, freed, "FELSZABADÍTVA", true);
+        _cleanBtn.Text = "Tisztítás indítása";
         SetBusy(false);
     }
 
@@ -271,7 +410,7 @@ public sealed class MainForm : Form
     private async Task RefreshScheduleStateAsync()
     {
         _scheduled = await RunSchtasks($"/Query /TN {ScheduleName}") == 0;
-        _scheduleBtn.Text = "Heti ütemezés: " + (_scheduled ? "BE" : "KI");
+        _scheduleRow.Checked = _scheduled;
     }
 
     private async Task ToggleScheduleAsync()

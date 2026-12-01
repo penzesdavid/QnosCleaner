@@ -3,13 +3,16 @@ namespace QnosCleaner;
 /// <summary>node_modules mappák keresése és törlése (npkill-szerűen) egy kiválasztott gyökérmappa alatt.</summary>
 public sealed class NodeModulesForm : Form
 {
-    private readonly TextBox _root = new() { Width = 420 };
-    private readonly Button _browse = new() { Text = "Tallózás..." };
-    private readonly Button _scan = new() { Text = "Keresés" };
-    private readonly Button _delete = new() { Text = "Kijelöltek törlése" };
-    private readonly Button _stop = new() { Text = "Megállítás", Enabled = false };
+    private readonly TextBox _root = new() { BorderStyle = BorderStyle.None, Tag = "flat", Font = Theme.FBody };
+    private readonly SurfacePanel _rootCard = new() { Padding = new Padding(14, 0, 14, 0) };
+    private readonly ModernButton _browse = new() { Text = "Tallózás", Glyph = "", Style = BtnStyle.Secondary };
+    private readonly ModernButton _scan = new() { Text = "Keresés", Glyph = "", Style = BtnStyle.Primary };
+    private readonly ModernButton _delete = new() { Text = "Kijelöltek törlése", Glyph = "", Style = BtnStyle.Secondary };
+    private readonly ModernButton _stop = new() { Text = "Megállítás", Glyph = "", Style = BtnStyle.Secondary, Enabled = false };
+    private readonly Label _head = new() { Text = "node_modules kereső", AutoSize = true, Font = Theme.FHead };
+    private readonly SurfacePanel _listCard = new() { Padding = new Padding(6) };
     private readonly ListView _list = new();
-    private readonly Label _info = new() { AutoSize = true, Text = "Válassz egy projektek gyökérmappát (pl. D:\\Projects)." };
+    private readonly Label _info = new() { AutoSize = false, Text = "Válassz egy projektek gyökérmappát (pl. D:\\Projects).", Font = Theme.FSmall, Tag = "muted" };
     private CancellationTokenSource? _cts;
 
     private static readonly EnumerationOptions Opts = new()
@@ -21,29 +24,25 @@ public sealed class NodeModulesForm : Form
     public NodeModulesForm()
     {
         Text = "node_modules kereső és törlő";
-        Font = new Font("Segoe UI", 9f);
-        Size = new Size(860, 540);
-        MinimumSize = new Size(640, 400);
+        Font = Theme.FBody;
+        AutoScaleMode = AutoScaleMode.None;
+        Size = new Size(960, 620);
+        MinimumSize = new Size(760, 460);
         StartPosition = FormStartPosition.CenterParent;
 
-        var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(8) };
-        foreach (var b in new[] { _browse, _scan, _stop, _delete }) { b.AutoSize = true; b.Padding = new Padding(8, 3, 8, 3); }
-        top.Controls.AddRange(new Control[] { _root, _browse, _scan, _stop, _delete });
+        _root.Dock = DockStyle.None;
+        _rootCard.Controls.Add(_root);
 
         _list.Dock = DockStyle.Fill;
         _list.View = View.Details;
         _list.CheckBoxes = true;
         _list.FullRowSelect = true;
-        _list.Columns.Add("Projekt / útvonal", 520);
-        _list.Columns.Add("Méret", 90, HorizontalAlignment.Right);
-        _list.Columns.Add("Projekt utoljára módosítva", 170);
+        _list.Columns.Add("Projekt / útvonal", 560);
+        _list.Columns.Add("Méret", 100, HorizontalAlignment.Right);
+        _list.Columns.Add("Projekt utoljára módosítva", 190);
+        _listCard.Controls.Add(_list);
 
-        var bottom = new Panel { Dock = DockStyle.Bottom, Height = 32, Padding = new Padding(10, 8, 0, 0) };
-        bottom.Controls.Add(_info);
-
-        Controls.Add(_list);
-        Controls.Add(bottom);
-        Controls.Add(top);
+        Controls.AddRange(new Control[] { _head, _rootCard, _browse, _scan, _stop, _delete, _listCard, _info });
 
         _browse.Click += (_, _) =>
         {
@@ -54,8 +53,38 @@ public sealed class NodeModulesForm : Form
         _stop.Click += (_, _) => _cts?.Cancel();
         _delete.Click += async (_, _) => await DeleteAsync();
         FormClosing += (_, _) => _cts?.Cancel();
+        ClientSizeChanged += (_, _) => DoLayout();
+        Load += (_, _) => DoLayout();
 
         Theme.Apply(this, Theme.Dark);
+        DoLayout();
+    }
+
+    private void DoLayout()
+    {
+        int W = ClientSize.Width, H = ClientSize.Height;
+        if (W <= 0 || H <= 0) return;
+        int m = Gfx.S(this, 24), h = Gfx.S(this, 42), g = Gfx.S(this, 8);
+        _head.Location = new Point(m, m - Gfx.S(this, 4));
+        int y = _head.Bottom + Gfx.S(this, 14);
+
+        // jobbról balra: Törlés, Megállítás, Keresés, Tallózás, majd a beviteli kártya tölti ki a maradékot
+        int right = W - m;
+        _delete.SetBounds(right - Gfx.S(this, 170), y, Gfx.S(this, 170), h); right = _delete.Left - g;
+        _stop.SetBounds(right - Gfx.S(this, 140), y, Gfx.S(this, 140), h); right = _stop.Left - g;
+        _scan.SetBounds(right - Gfx.S(this, 120), y, Gfx.S(this, 120), h); right = _scan.Left - g;
+        _browse.SetBounds(right - Gfx.S(this, 120), y, Gfx.S(this, 120), h); right = _browse.Left - g;
+        _rootCard.SetBounds(m, y, Math.Max(Gfx.S(this, 120), right - m), h);
+        _root.SetBounds(Gfx.S(this, 14), (h - _root.PreferredHeight) / 2, _rootCard.Width - Gfx.S(this, 28), _root.PreferredHeight);
+
+        int infoH = Gfx.S(this, 24);
+        _info.SetBounds(m, H - m - infoH + Gfx.S(this, 8), W - 2 * m, infoH);
+        int top = y + h + Gfx.S(this, 16);
+        _listCard.SetBounds(m, top, W - 2 * m, Math.Max(Gfx.S(this, 80), _info.Top - Gfx.S(this, 8) - top));
+
+        // az utolsó oszlop kitölti a maradék szélességet (nincs üres fejléc-rész)
+        int fixedW = _list.Columns[0].Width + _list.Columns[1].Width;
+        _list.Columns[2].Width = Math.Max(Gfx.S(this, 120), _list.ClientSize.Width - fixedW - Gfx.S(this, 8));
     }
 
     private void SetBusy(bool busy)
