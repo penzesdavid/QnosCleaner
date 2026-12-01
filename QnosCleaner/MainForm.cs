@@ -5,8 +5,6 @@ namespace QnosCleaner;
 
 public sealed class MainForm : Form
 {
-    private const string ScheduleName = "QnosCleaner";
-
     private readonly List<CleanTask> _tasks = TaskCatalog.Build();
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly List<TaskRow> _rows = new();
@@ -18,7 +16,6 @@ public sealed class MainForm : Form
     private readonly ModernButton _nodeBtn = new() { Text = "node_modules kereső", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
     private readonly ModernButton _cleanmgrBtn = new() { Text = "Lemezkarbantartó", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
     private readonly ModernButton _logBtn = new() { Text = "Napló megnyitása", Glyph = "", Style = BtnStyle.Ghost, LeftAlign = true };
-    private readonly SwitchRow _scheduleRow = new() { Text = "Heti ütemezés", Glyph = "" };
     private readonly SwitchRow _themeRow = new() { Text = "Sötét téma", Glyph = "" };
     private readonly ModernButton _adminBtn = new() { Text = "Futtatás adminként", Glyph = "", Style = BtnStyle.Secondary };
 
@@ -42,7 +39,6 @@ public sealed class MainForm : Form
     private readonly TextBox _log = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, Tag = "flat", Dock = DockStyle.Fill, Font = Theme.FMono };
 
     private bool _busy;
-    private bool _scheduled;
     private bool _logOpen;
     private bool _afterClean;
 
@@ -70,6 +66,7 @@ public sealed class MainForm : Form
     public MainForm()
     {
         Text = "QnosCleaner – Lemeztisztító" + (IsAdmin() ? " (rendszergazda)" : "");
+        try { if (Environment.ProcessPath is string p) Icon = Icon.ExtractAssociatedIcon(p); } catch { }
         Font = Theme.FBody;
         AutoScaleMode = AutoScaleMode.None;
         DoubleBuffered = true;
@@ -90,7 +87,7 @@ public sealed class MainForm : Form
         }
         _list.Controls.Add(_host);
 
-        _sidebar.Controls.AddRange(new Control[] { _scanBtn, _nodeBtn, _cleanmgrBtn, _logBtn, _scheduleRow, _themeRow, _adminBtn });
+        _sidebar.Controls.AddRange(new Control[] { _scanBtn, _nodeBtn, _cleanmgrBtn, _logBtn, _themeRow, _adminBtn });
         _adminBtn.Visible = !IsAdmin();
         _sidebar.Paint += (_, e) => PaintBrand(e.Graphics);
 
@@ -108,7 +105,6 @@ public sealed class MainForm : Form
         _adminBtn.Click += (_, _) => RestartAsAdmin();
         _nodeBtn.Click += (_, _) => { using var f = new NodeModulesForm(); f.ShowDialog(this); };
         _logBtn.Click += (_, _) => OpenLog();
-        _scheduleRow.Toggled += async (_, _) => await ToggleScheduleAsync();
         _cleanmgrBtn.Click += (_, _) =>
         {
             try { Process.Start(new ProcessStartInfo("cleanmgr.exe", "/d C") { UseShellExecute = true }); }
@@ -146,7 +142,6 @@ public sealed class MainForm : Form
         Shown += async (_, _) =>
         {
             UpdateDisk();
-            _ = RefreshScheduleStateAsync();
             await ScanAsync();
         };
 
@@ -211,8 +206,6 @@ public sealed class MainForm : Form
             b.SetBounds(pad, y, bw, bh);
             y += bh + gap;
         }
-        y += S(12);
-        _scheduleRow.SetBounds(pad, y, bw, bh);
         int by = H - pad - bh;
         _themeRow.SetBounds(pad, by, bw, bh);
         _adminBtn.SetBounds(pad, by - S(12) - bh, bw, bh);
@@ -296,7 +289,7 @@ public sealed class MainForm : Form
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        _scanBtn.Enabled = _cleanBtn.Enabled = _nodeBtn.Enabled = _scheduleRow.Enabled = _allBtn.Enabled = _noneBtn.Enabled = !busy;
+        _scanBtn.Enabled = _cleanBtn.Enabled = _nodeBtn.Enabled = _allBtn.Enabled = _noneBtn.Enabled = !busy;
         foreach (var r in _rows) r.Locked = busy;
         _progress.Visible = busy;
         foreach (var r in _rows) r.Invalidate();
@@ -439,48 +432,6 @@ public sealed class MainForm : Form
         _disk.Set(_disk.Free, _disk.Total, shown, "FELSZABADÍTVA", true);
         _cleanBtn.Text = "Tisztítás indítása";
         SetBusy(false);
-    }
-
-    // ---- Heti ütemezés (Windows Feladatütemező, aktuális felhasználó) ----
-
-    private static Task<int> RunSchtasks(string args) => Task.Run(() =>
-    {
-        try
-        {
-            var psi = new ProcessStartInfo("schtasks.exe", args)
-                { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-            using var p = Process.Start(psi)!;
-            p.StandardOutput.ReadToEnd(); p.StandardError.ReadToEnd();
-            p.WaitForExit();
-            return p.ExitCode;
-        }
-        catch { return -1; }
-    });
-
-    private async Task RefreshScheduleStateAsync()
-    {
-        _scheduled = await RunSchtasks($"/Query /TN {ScheduleName}") == 0;
-        _scheduleRow.Checked = _scheduled;
-    }
-
-    private async Task ToggleScheduleAsync()
-    {
-        if (_scheduled)
-        {
-            if (MessageBox.Show(this, "Kikapcsolod a heti automatikus tisztítást?", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            await RunSchtasks($"/Delete /TN {ScheduleName} /F");
-        }
-        else
-        {
-            SaveChecked();
-            if (MessageBox.Show(this,
-                    "Minden vasárnap 12:00-kor (ha a gép be van kapcsolva) csendben lefut a tisztítás a jelenleg kipipált elemekkel, a felhasználói jogoddal. A rendszergazdai elemeket ilyenkor kihagyja.\n\nBekapcsolod?",
-                    Text, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            string exe = Environment.ProcessPath!;
-            int code = await RunSchtasks($"/Create /TN {ScheduleName} /SC WEEKLY /D SUN /ST 12:00 /F /TR \"\\\"{exe}\\\" --auto\"");
-            if (code != 0) MessageBox.Show(this, "Az ütemezés létrehozása nem sikerült.", Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
-        await RefreshScheduleStateAsync();
     }
 
     private void RestartAsAdmin()
